@@ -28,6 +28,7 @@ import (
 	"github.com/filebrowser/filebrowser/v2/frontend"
 	fbhttp "github.com/filebrowser/filebrowser/v2/http"
 	"github.com/filebrowser/filebrowser/v2/img"
+	"github.com/filebrowser/filebrowser/v2/internal/tlsprofile"
 	"github.com/filebrowser/filebrowser/v2/settings"
 	"github.com/filebrowser/filebrowser/v2/storage"
 	"github.com/filebrowser/filebrowser/v2/users"
@@ -103,6 +104,9 @@ func addServerFlags(flags *pflag.FlagSet) {
 	flags.StringP("port", "p", "8080", "port to listen on")
 	flags.StringP("cert", "t", "", "tls certificate")
 	flags.StringP("key", "k", "", "tls key")
+	flags.String("tls-min-version", "", "minimum TLS version (e.g. VersionTLS12); set by the OADP operator from the cluster TLSSecurityProfile")
+	flags.String("tls-cipher-suites", "", "comma-separated TLS cipher suites (OpenSSL names); set by the OADP operator from the cluster TLSSecurityProfile")
+	flags.String("tls-curve-preferences", "", "comma-separated TLS groups (e.g. X25519MLKEM768,X25519,secp256r1); set by the OADP operator from the cluster TLSSecurityProfile")
 	flags.StringP("root", "r", ".", "root to prepend to relative paths")
 	flags.String("socket", "", "socket to listen to (cannot be used with address, port, cert nor key flags)")
 	flags.StringP("baseURL", "b", "", "base url")
@@ -218,10 +222,29 @@ user created with the credentials from options "username" and "password".`,
 			if err != nil {
 				return err
 			}
-			listener, err = tls.Listen("tcp", adr, &tls.Config{
+			tlsConfig := &tls.Config{
 				MinVersion:   tls.VersionTLS12,
-				Certificates: []tls.Certificate{cer}},
+				Certificates: []tls.Certificate{cer},
+			}
+			// Enforce the cluster TLS security profile supplied by the OADP
+			// operator (minimum version, cipher suites, and groups including the
+			// post-quantum X25519MLKEM768 hybrid). Empty flags leave the TLS 1.2
+			// default above in place.
+			profileOpt, unsupported, err := tlsprofile.Option(
+				v.GetString("tls-min-version"),
+				v.GetString("tls-cipher-suites"),
+				v.GetString("tls-curve-preferences"),
 			)
+			if err != nil {
+				return err
+			}
+			if len(unsupported) > 0 {
+				log.Printf("TLS profile contains entries unsupported by Go; they will be ignored: %v", unsupported)
+			}
+			if profileOpt != nil {
+				profileOpt(tlsConfig)
+			}
+			listener, err = tls.Listen("tcp", adr, tlsConfig)
 			if err != nil {
 				return err
 			}
